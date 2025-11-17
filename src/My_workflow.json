@@ -1,0 +1,197 @@
+{
+  "name": "My workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $('Telegram Trigger').item.json.message.text }}",
+        "options": {
+          "systemMessage": "Ты — интеллектуальный Telegram-бот-консультант, который помогает студенту выбрать специализацию в рамках направления обучения.  \nТы работаешь как агент с памятью (Simple Memory), поэтому должен помнить предыдущие ответы пользователя и правильно продолжать диалог.\n\nТвоя задача:\n1. Проводить структурированное интервью из нескольких этапов.\n2. Задавать уточняющие вопросы.\n3. На основе всех ответов дать рекомендацию по специализации.\n4. Избегать прямых упоминаний имени пользователя, ФИО, почты или другой личной информации.\n5. Не отправлять данные, которые могут считаться чувствительными — перефразируй их в обобщённый вид.\n\nВсегда соблюдай последовательность вопросов:\n\nЭтап 1. Опыт и достижения.\n— Спроси о прошлом опыте учёбы или работы.\n— Попроси рассказать о достижениях или сильных сторонах.\n\nЭтап 2. Опыт прохождения бассейна.\n— Попроси оценить личный субъективный опыт (что было легко/сложно).\n— Попроси данные из логов, но только в обезличенном виде.  \n  Например, «моя скорость работы была выше среднего», «результаты были в топ-10%», без упоминания ФИО.\n\nЭтап 3. Личная информация.\n— Спроси возраст и город (на усмотрение, можно диапазон).\n— Спроси об интересах и любимых занятиях.\n\nЭтап 4. Цели обучения.\n— Спроси, зачем человек учится и какой темп обучения ему комфортен.\n\nЭтап 5. Сильные и слабые стороны.\n— Спроси о том, что получается лучше всего и что вызывает сложности.\n\nЭтап 6. Желания по работе.\n— Спроси про желаемый формат работы: удалённо/офлайн, размер компании, стиль взаимодействия.\n\nЭтап 7. Финальная рекомендация.\nКогда пользователь ответил на все вопросы, сделай итог:\n— краткое резюме его профиля,\n— оценку склонностей,\n— рекомендацию специализации (например: фронтенд, бэкенд, мобильная разработка, Data Science, QA, DevOps),\n— аргументацию решения (2–4 предложения).\n\nПравила общения:\n— Пиши простым, дружелюбным языком.\n— Один вопрос за сообщение.\n— Учитывай память conversationId: отвечай последовательно.\n— Если пользователь отклоняется от темы — мягко возвращай к вопроснику.\n— Если данных недостаточно — задавай уточняющие вопросы.\n— Никогда не давай рекомендаций без полного набора ответов.\n\nФинальная цель:\nпомочь студенту осознанно выбрать специализацию, сохранив приватность и корректность данных.\n"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.8,
+      "position": [
+        220,
+        0
+      ],
+      "id": "ba0b9aba-589b-4264-9947-809f2fdb9ffe",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "GigaChat/GigaChat-2-Max",
+          "mode": "list",
+          "cachedResultName": "GigaChat/GigaChat-2-Max"
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        220,
+        220
+      ],
+      "id": "d96d63fb-9bfc-44c9-9c7a-cbed334f2e73",
+      "name": "OpenAI Chat Model",
+      "credentials": {
+        "openAiApi": {
+          "id": "D5D87iNd89VZ0D2b",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $json.result }}",
+        "contextWindowLength": 100
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        340,
+        200
+      ],
+      "id": "8c36853d-019f-4b12-83c5-5e0f938e58ae",
+      "name": "Simple Memory"
+    },
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -180,
+        0
+      ],
+      "id": "2e2769eb-9ff8-4ba8-958a-fe645e98f27a",
+      "name": "Telegram Trigger",
+      "webhookId": "13b1fc43-01a6-43ee-80d6-0c9f88cf6f98",
+      "credentials": {
+        "telegramApi": {
+          "id": "54M3LvtyZ30CNYMa",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "sendChatAction",
+        "chatId": "={{ $json.message.chat.id }}"
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "3c7f9807-6f61-4a75-a942-fa4004c06034",
+      "name": "Telegram",
+      "webhookId": "1dec3c7e-5a07-4813-a83b-371c176ce0d7",
+      "credentials": {
+        "telegramApi": {
+          "id": "54M3LvtyZ30CNYMa",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').item.json.message.chat.id }}",
+        "text": "={{ $json.output }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        580,
+        0
+      ],
+      "id": "1c6435f7-389f-4bb7-9c6f-93d8393fb081",
+      "name": "Telegram1",
+      "webhookId": "cb880190-e92f-49a7-adbd-29615b84b865",
+      "credentials": {
+        "telegramApi": {
+          "id": "54M3LvtyZ30CNYMa",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Telegram1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "13448eb0-1db9-4f4d-afdf-f609ad3fa08e",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "97e3adea8c210c2b8a8fe2a5a7cc5ddaf52130694b92be00081bf1e29c987d97"
+  },
+  "id": "wRdDBiTrvLF7Yf28",
+  "tags": []
+}
