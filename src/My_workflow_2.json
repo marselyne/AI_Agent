@@ -1,0 +1,343 @@
+{
+  "name": "My workflow 2",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 10
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -120,
+        0
+      ],
+      "id": "1981af45-4e54-452c-8d05-9b254b512642",
+      "name": "Weekly Run"
+    },
+    {
+      "parameters": {
+        "url": "https://api.hh.ru/vacancies",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "text",
+              "value": "Data Scientist OR ML Engineer"
+            },
+            {
+              "name": "area",
+              "value": "1"
+            },
+            {
+              "name": "per_page",
+              "value": "10"
+            },
+            {
+              "name": "date_from",
+              "value": "={{ $now.minus({ weeks: 1 }).toISODate() }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        100,
+        0
+      ],
+      "id": "c392e5d4-6a6a-47bf-936e-ab8471eabd6b",
+      "name": "Parcing hh.ru"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Ответ от HH.ru - это массив с одним элементом, который содержит JSON-объект.\nconst hhApiResponse = $input.all()[0].json;\n\n// Проверяем, что items является массивом\nif (hhApiResponse && Array.isArray(hhApiResponse.items)) {\n  \n  // Возвращаем массив вакансий. n8n разделит его на отдельные элементы.\n  return hhApiResponse.items.map(item => ({\n      json: item\n  }));\n}\n\n// Если данные не найдены\nreturn [];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        320,
+        0
+      ],
+      "id": "e1c0c85f-7892-4702-8e80-a4eaff855c1e",
+      "name": "Extract Vacancies"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        0
+      ],
+      "id": "1862cb78-a7ec-4bad-a78a-7edce0344180",
+      "name": "Fetch Full Data"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all(); // Получаем все входящие элементы (ваши 3 вакансии)\nconst results = []; // Создаем пустой массив для сбора результатов\n\nfor (const item of items) {\n    // Входящий элемент содержит полный JSON ответа HH.ru в поле item.json\n    const fullData = item.json;\n\n    // 1. Извлекаем массив структурированных навыков (key_skills)\n    const keySkills = fullData.key_skills \n        ? fullData.key_skills.map(skill => skill.name) \n        : [];\n\n    // 2. Добавляем результат для текущей вакансии в массив results\n    results.push({\n        json: {\n            name: fullData.name,\n            structured_skills: keySkills, // Чистый массив ключевых навыков!\n        }\n    });\n}\n\nreturn results; // Возвращаем массив, содержащий результаты для всех 3 (или 10) вакансий"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        0
+      ],
+      "id": "5fe0d20d-0ee3-49d3-9ebb-2bec4eec22c7",
+      "name": "Process Skills"
+    },
+    {
+      "parameters": {
+        "jsCode": "const allItems = $input.all();\nconst combinedSkills = []; // Создаем единый массив для всех навыков\n\n// Итерируемся по всем 10 элементам (вакансиям)\nfor (const item of allItems) {\n    const skillsArray = item.json.structured_skills; \n\n    if (Array.isArray(skillsArray)) {\n        // Добавляем (конкатенируем) навыки из текущей вакансии в общий массив\n        combinedSkills.push(...skillsArray);\n    }\n}\n\n// Возвращаем один элемент, содержащий ОДИН общий список навыков\nreturn [{\n    json: {\n        all_skills_combined: combinedSkills\n    }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        0
+      ],
+      "id": "e5e1d106-fc0d-47e2-8cd5-053af6366c59",
+      "name": "Combine Skills"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Нормализуй следующие навыки (всего {{ $json.all_skills_combined.length }} элементов), приведи их к единому виду и верни СТРОГО в формате JSON Array:\n\n{{ $json.all_skills_combined }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "Ты — эксперт по анализу рынка труда. Твоя единственная задача — принять ОЧЕНЬ ДЛИННЫЙ массив навыков, найти и привести каждый синоним, аббревиатуру или вариацию написания к СТРОГО единому нормативному виду. Например: \"Питон\" или \"py\" -> \"Python\"; \"Базы данных\" -> \"SQL\". Верни итоговый список СТРОГО в формате JSON Array, без переносов строк. Каждый элемент списка должен быть с заглавной буквы."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.8,
+      "position": [
+        1200,
+        0
+      ],
+      "id": "64c01387-6b26-4276-a384-0af0491bd2ae",
+      "name": "Normalization"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "GigaChat/GigaChat-2-Max",
+          "mode": "list",
+          "cachedResultName": "GigaChat/GigaChat-2-Max"
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        1180,
+        180
+      ],
+      "id": "5c4e5f70-fa76-4657-8235-987ffa20e1c1",
+      "name": "OpenAI Chat Model",
+      "credentials": {
+        "openAiApi": {
+          "id": "D5D87iNd89VZ0D2b",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const inputItem = $input.all()[0].json;\n\n// Получаем строку из поля 'output'\nconst outputString = inputItem.output; \n\nlet normalizedSkillsArray;\n\ntry {\n    // 1. Преобразуем строку JSON в рабочий массив JavaScript\n    normalizedSkillsArray = JSON.parse(outputString);\n    \n    if (!Array.isArray(normalizedSkillsArray)) {\n        throw new Error(\"Parsed output is not an array.\");\n    }\n} catch (e) {\n    // Обработка случая, если строка невалидна\n    return [{ json: { error: \"Failed to parse normalized skills array.\", details: e.message } }];\n}\n\nconst skillCounts = {}; \n\n// 2. Подсчитываем частоту каждого навыка\nfor (const skill of normalizedSkillsArray) {\n    // Увеличиваем счетчик для каждого навыка, гарантируя, что ключи - строки\n    if (typeof skill === 'string' && skill.trim() !== '') {\n        const normalizedSkill = skill.trim();\n        skillCounts[normalizedSkill] = (skillCounts[normalizedSkill] || 0) + 1;\n    }\n}\n\n// 3. Преобразуем объект skillCounts в массив для сортировки\nconst rankedSkills = Object.keys(skillCounts).map(skill => ({\n    name: skill,\n    count: skillCounts[skill]\n}));\n\n// 4. Сортируем и ограничиваем Топ-15\nrankedSkills.sort((a, b) => b.count - a.count);\nconst top15Skills = rankedSkills.slice(0, 15);\n\n// 5. Возвращаем результат в одном элементе\nreturn [{\n    json: {\n        total_vacancies: 10, \n        total_skills_count: normalizedSkillsArray.length,\n        top_skills: top15Skills \n    }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1580,
+        0
+      ],
+      "id": "7c427c30-025f-40b5-b067-87047746142f",
+      "name": "Aggregation"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.all()[0].json;\nconst totalVacancies = data.total_vacancies;\nconst topSkills = data.top_skills;\n\n// Функция для корректного склонения слова \"раз\"\nfunction pluralizeRu(number) {\n    // Число должно быть целым и неотрицательным\n    const num = Math.abs(number);\n    const lastDigit = num % 10;\n    const lastTwoDigits = num % 100;\n\n    if (lastTwoDigits >= 11 && lastTwoDigits <= 19) {\n        return 'раз'; // 11, 15, 19 раз\n    }\n    if (lastDigit === 1) {\n        return 'раз'; // 1, 21, 31 раз\n    }\n    if (lastDigit >= 2 && lastDigit <= 4) {\n        return 'раза'; // 2, 3, 4, 22, 23, 24 раза\n    }\n    return 'раз'; // 0, 5, 6, 7, 8, 9, 10 раз\n}\n\nlet message = `✨ **Еженедельный Дайджест Вакансий** ✨\\n\\n`;\n\n// Заголовок дайджеста\nmessage += `На этой неделе я проанализировал **${totalVacancies}** свежих вакансий (Data Scientist/ML Engineer).\\n\\n`;\n\n// Основная часть: список требований\nmessage += `**Самыми популярными требованиями являются следующие:**\\n`;\n\n// Создаем маркированный список Топ-15 навыков\ntopSkills.forEach((skill, index) => {\n    const countText = `${skill.count} ${pluralizeRu(skill.count)}`;\n    \n    // Форматируем: 1. **Python**: 9 раз / 2 раза\n    message += `\\n${index + 1}. **${skill.name}**: ${countText}`;\n});\n\n// Возвращаем финальное сообщение\nreturn [{\n    json: {\n        message: message\n    }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        0
+      ],
+      "id": "4728c96c-2093-4cf5-bc92-872719fc3734",
+      "name": "Final Formatting"
+    },
+    {
+      "parameters": {
+        "chatId": "-1003309506371",
+        "text": "={{ $json.message }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2020,
+        0
+      ],
+      "id": "45aa413a-7224-454b-bf2f-f7970b0ed3b9",
+      "name": "Telegram",
+      "webhookId": "05caaf63-2d26-4b5b-a450-34279e1c449b",
+      "credentials": {
+        "telegramApi": {
+          "id": "54M3LvtyZ30CNYMa",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Weekly Run": {
+      "main": [
+        [
+          {
+            "node": "Parcing hh.ru",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parcing hh.ru": {
+      "main": [
+        [
+          {
+            "node": "Extract Vacancies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Vacancies": {
+      "main": [
+        [
+          {
+            "node": "Fetch Full Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Full Data": {
+      "main": [
+        [
+          {
+            "node": "Process Skills",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Skills": {
+      "main": [
+        [
+          {
+            "node": "Combine Skills",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Combine Skills": {
+      "main": [
+        [
+          {
+            "node": "Normalization",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Normalization",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalization": {
+      "main": [
+        [
+          {
+            "node": "Aggregation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregation": {
+      "main": [
+        [
+          {
+            "node": "Final Formatting",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final Formatting": {
+      "main": [
+        [
+          {
+            "node": "Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "ad69d041-8846-4a19-8770-0094c97f5451",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "97e3adea8c210c2b8a8fe2a5a7cc5ddaf52130694b92be00081bf1e29c987d97"
+  },
+  "id": "VYHVoQf31S5K3MLx",
+  "tags": []
+}
