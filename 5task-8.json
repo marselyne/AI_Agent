@@ -1,0 +1,642 @@
+{
+  "name": "5task",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message",
+          "channel_post"
+        ],
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -180,
+        0
+      ],
+      "id": "82ddaa95-ad03-413b-b685-91f45b74a22d",
+      "name": "Telegram Trigger",
+      "webhookId": "426d9d26-7ce2-4490-bae5-72ce2fbf2619",
+      "credentials": {
+        "telegramApi": {
+          "id": "54M3LvtyZ30CNYMa",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Пользователь хочет изучить тему: \"{{$json.goal}}\".\n\nСоставь учебный план в формате:\n\nТема 1: [понятие 1, понятие 2, понятие 3]\nТема 2: [понятие 1, понятие 2, понятие 3]\n...\n\nТребования:\n- 3–6 тем;\n- в каждой теме 3–7 ключевых понятий;\n- Никакого текста до и после плана. Только строки формата: \nТема N: [.., .., ..]\n",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.8,
+      "position": [
+        640,
+        -80
+      ],
+      "id": "082c20a9-3dda-45a5-9287-5046a242dfb4",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "GigaChat/GigaChat-2-Max",
+          "mode": "list",
+          "cachedResultName": "GigaChat/GigaChat-2-Max"
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        660,
+        80
+      ],
+      "id": "2de03126-c588-4d41-a6a9-e32e3a4d852f",
+      "name": "OpenAI Chat Model",
+      "credentials": {
+        "openAiApi": {
+          "id": "D5D87iNd89VZ0D2b",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Сохраняем учебный план и начальные индексы в static data\nconst data = $getWorkflowStaticData('global');\n\n// Берём результат из AI Agent (первый агент, который сделал план)\nconst item = items[0];\nconst body = item.json || {};\n\n// Текст плана от модели (AI Agent кладёт его в output)\ndata.planText = body.output || '';\n\n// Индексы прогресса по плану\ndata.topicIndex = 0;\ndata.conceptIndex = 0;\n\n// Стадия: у нас уже есть план, ждём \"старт\"/\"дальше\"\ndata.stage = 'have_plan';\n\n// chatId берём из того же json, который пришёл от Stage Router1\nconst chatId = body.chatId;\n\n// Отдаём дальше chatId и план (чтобы отправить его в Telegram1)\nreturn [{\n  json: {\n    chatId,\n    planText: data.planText,\n  },\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        -80
+      ],
+      "id": "0c066915-4010-4e58-b8e1-3bd5205c89f2",
+      "name": "Save Plan"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---------- 1. Инициализация static data ----------\nconst data = $getWorkflowStaticData('global');\n\n// Берём первый item от Telegram Trigger\nconst item = items[0];\nconst body = item.json || {};\n\n// ---------- 2. Не реагируем на сообщения самого бота ----------\nconst from = body.message?.from || body.channel_post?.from;\nif (from?.is_bot) {\n  // Если сообщение от бота — ничего не делаем\n  return [];\n}\n\n// ---------- 3. Достаём текст и chatId ----------\nconst msgRaw =\n  body.message?.text ||\n  body.message?.caption ||\n  body.channel_post?.text ||\n  body.channel_post?.caption ||\n  '';\n\nconst chatId =\n  body.message?.chat?.id ||\n  body.channel_post?.chat?.id ||\n  null;\n\nif (!chatId) {\n  return [];\n}\n\nconst msg = (msgRaw || '').trim();\nconst msgNorm = msg.toLowerCase();\n\n// ---------- 4. Команда полного сброса стейта ----------\nif (msgNorm === 'init_reset') {\n  const keys = Object.keys(data);\n  for (const k of keys) delete data[k];\n\n  // ❗ ВАЖНО: сразу ждём ответа пользователя\n  data.stage = 'await_goal';\n\n  return [{\n    json: {\n      action: 'ask_goal',\n      chatId,\n    },\n  }];\n}\n\n// ---------- 5. Инициализация стадии по умолчанию ----------\nif (!data.stage) {\n  data.stage = 'need_goal';\n}\n\n// ---------- 6. Логика по стадиям ----------\n\n// 6.1. Ещё не знаем цель — нужно её спросить\nif (data.stage === 'need_goal') {\n  data.stage = 'await_goal';\n\n  return [{\n    json: {\n      action: 'ask_goal',\n      chatId,\n    },\n  }];\n}\n\n// 6.2. Ждём, что пользователь напишет, чему хочет научиться\nif (data.stage === 'await_goal') {\n  if (!msg) {\n    // Ничего толкового не написали — ещё раз спросим\n    return [{\n      json: {\n        action: 'ask_goal',\n        chatId,\n      },\n    }];\n  }\n\n  // Сохраняем цель и переходим к построению плана\n  data.goal = msg;\n  data.stage = 'have_plan';\n\n  return [{\n    json: {\n      action: 'make_plan',\n      chatId,\n      goal: data.goal,\n    },\n  }];\n}\n\n// 6.3. План уже готов, мы в стадии have_plan:\n// ждём \"старт\"/\"start\"/\"дальше\"/\"next\", чтобы перейти к постам\nif (data.stage === 'have_plan') {\n  const normalized = msgNorm\n    .replace(/«|»|\\\"|\\'/g, '')\n    .trim();\n\n  if (\n    normalized.includes('старт') ||\n    normalized.includes('start') ||\n    normalized.includes('дальше') ||\n    normalized.includes('next')\n  ) {\n    data.stage = 'learning';\n\n    return [{\n      json: {\n        action: 'next_post',\n        chatId,\n      },\n    }];\n  }\n\n  // План уже отправлен через Telegram1, здесь просто молчим\n  return [];\n}\n\n// 6.4. Мы уже учимся (learning):\n// любое \"дальше\"/\"next\"/пустое → следующий пост\nif (data.stage === 'learning') {\n  const normalized = msgNorm\n    .replace(/«|»|\\\"|\\'/g, '')\n    .trim();\n\n  if (\n    normalized.includes('дальше') ||\n    normalized.includes('next') ||\n    normalized === ''\n  ) {\n    return [{\n      json: {\n        action: 'next_post',\n        chatId,\n      },\n    }];\n  }\n\n  // Любой другой текст во время обучения игнорируем\n  return [];\n}\n\n// 6.5. На всякий случай — если стейт странный, начинаем заново\ndata.stage = 'need_goal';\n\nreturn [{\n  json: {\n    action: 'ask_goal',\n    chatId,\n  },\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        40,
+        0
+      ],
+      "id": "a2a32296-e3f4-4a79-b871-9d2e92c85a33",
+      "name": "Stage Router1"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "=ask_goal",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "c55df6b5-236d-4388-9907-1fc4848b395c"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "b141aa09-50e9-438d-85ee-073e9ed270e4",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "=make_plan",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "2869fd4e-dd97-41be-9925-97a3e127d950",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "next_post",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        240,
+        -20
+      ],
+      "id": "2e84ed3d-1586-4d17-a886-f9e7443cf32d",
+      "name": "switch"
+    },
+    {
+      "parameters": {
+        "chatId": "=-1003309506371",
+        "text": "=Вот учебный план по твоей теме:\n\n{{$json.planText}}\n\nЕсли всё ок — напиши \"старт\", и я начну присылать посты по этому плану.\n",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1180,
+        -80
+      ],
+      "id": "db9d82fd-fbf0-4e57-9db4-215f785ebdfb",
+      "name": "Telegram1",
+      "webhookId": "558a8c52-e2b0-465d-93be-04bf2bbdb102",
+      "credentials": {
+        "telegramApi": {
+          "id": "54M3LvtyZ30CNYMa",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Глобальная static data\nconst data = $getWorkflowStaticData('global');\n\nconst item = items[0];\nconst body = item.json || {};\nconst chatId = body.chatId;\n\n// Проверяем, что есть план\nconst planText = data.planText || '';\nif (!planText) {\n  return [{ json: { action: 'no_plan', chatId } }];\n}\n\n// --- Парсим план ---\nconst lines = planText\n  .split('\\n')\n  .map(l => l.trim())\n  .filter(l => l.length > 0);\n\nconst topics = [];\n\nfor (const line of lines) {\n  const match = line.match(/^(тема|topic)\\s*\\d*[^:]*:\\s*(.+)$/i);\n  if (!match) continue;\n\n  const titlePart = line.split(':')[0].trim();\n  let conceptsStr = match[2].trim();\n\n  if (conceptsStr.startsWith('[') && conceptsStr.endsWith(']')) {\n    conceptsStr = conceptsStr.slice(1, -1);\n  }\n\n  const concepts = conceptsStr\n    .split(/[,;]/)\n    .map(c => c.trim())\n    .filter(c => c.length > 0);\n\n  if (concepts.length) topics.push({ line: titlePart, concepts });\n}\n\n// Фолбэк: первая строка тема, остальные — понятия\nif (topics.length === 0 && lines.length > 1) {\n  topics.push({\n    line: lines[0],\n    concepts: lines.slice(1),\n  });\n}\n\nif (!topics.length) {\n  return [{ json: { action: 'no_plan', chatId } }];\n}\n\n// --- Индексы ---\nlet topicIndex =\n  typeof data.topicIndex === 'number' ? data.topicIndex : 0;\nlet conceptIndex =\n  typeof data.conceptIndex === 'number' ? data.conceptIndex : 0;\n\nif (topicIndex >= topics.length) {\n  data.stage = 'need_goal';\n  data.topicIndex = 0;\n  data.conceptIndex = 0;\n  data.planText = '';\n  return [{ json: { action: 'all_done', chatId } }];\n}\n\nlet topic = topics[topicIndex];\n\nif (conceptIndex >= topic.concepts.length) {\n  topicIndex += 1;\n  conceptIndex = 0;\n\n  if (topicIndex >= topics.length) {\n    data.stage = 'need_goal';\n    data.topicIndex = 0;\n    data.conceptIndex = 0;\n    data.planText = '';\n    return [{ json: { action: 'all_done', chatId } }];\n  }\n\n  topic = topics[topicIndex];\n}\n\nconst concept = topic.concepts[conceptIndex];\n\ndata.topicIndex = topicIndex;\ndata.conceptIndex = conceptIndex + 1;\ndata.stage = 'learning';\n\nreturn [{\n  json: {\n    action: 'make_post',\n    chatId,\n    topicLine: topic.line,\n    concept,\n    query: `${concept} в контексте ${topic.line}`,\n  },\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        160
+      ],
+      "id": "a67b2aeb-a7ea-424d-b6ae-f65a67e64e49",
+      "name": "PickNextConcept"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "=make_post",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "11126f71-9db4-4af1-90ca-9d5fc425cd43"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "e4b81436-05f3-4582-bdd4-f7fabc041d04",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "all_done",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        620,
+        260
+      ],
+      "id": "238335c7-5eb4-46a4-9ceb-70e1bda4c6df",
+      "name": "SwitchPost"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "Чему бы ты хотел научиться?  Напиши тему (например, \"ML для собеседования\" или \"Frontend\")  и свой текущий уровень по ней.",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        440,
+        -220
+      ],
+      "id": "e80e840c-ccce-4054-a63c-4831fd4c6b99",
+      "name": "Ask goal",
+      "webhookId": "919cb1d1-7e38-4215-a3c1-215577860f0b",
+      "credentials": {
+        "telegramApi": {
+          "id": "54M3LvtyZ30CNYMa",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "Все понятия по этому плану уже пройдены 🎓 Чему хочешь учиться дальше?",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        800,
+        440
+      ],
+      "id": "cc3dec12-f39e-4a88-8a33-72d44bd652a8",
+      "name": "Повтор темы",
+      "webhookId": "533400af-fc76-4c1f-a539-40f3e69a9fa8",
+      "credentials": {
+        "telegramApi": {
+          "id": "54M3LvtyZ30CNYMa",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.tavily.com/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "={{ $json.query }}"
+            },
+            {
+              "name": "include_answer",
+              "value": "={{ true }}"
+            },
+            {
+              "name": "max_results",
+              "value": "5"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        840,
+        160
+      ],
+      "id": "fcbb7697-9562-4671-a6e0-2091c6b54409",
+      "name": "HTTP Request",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "yWAUMRQWlHwaaDXl",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.1,
+      "position": [
+        1020,
+        280
+      ],
+      "id": "5e7fa4fb-460f-45e2-aad0-ef3523f2e450",
+      "name": "Merge Tavily"
+    },
+    {
+      "parameters": {
+        "jsCode": "// items[0] — метаданные (chatId, topicLine, concept)\n// items[1] — ответ Tavily (answer, results)\n\nconst metaItem = items.find(i => i.json.chatId !== undefined) || items[0];\nconst searchItem = items.find(i => i.json.answer !== undefined) || items[1];\n\nconst meta = metaItem.json;\nconst s = searchItem.json;\n\nconst chunks = [];\n\n// Краткий ответ Tavily\nif (s.answer) {\n  chunks.push(s.answer);\n}\n\n// Контент из результатов\nif (Array.isArray(s.results)) {\n  for (const r of s.results) {\n    if (r.content) {\n      chunks.push(r.content);\n    }\n  }\n}\n\nreturn [{\n  json: {\n    chatId: meta.chatId,\n    topicLine: meta.topicLine,\n    concept: meta.concept,\n    searchText: chunks.join('\\n\\n')\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1220,
+        280
+      ],
+      "id": "ae5e5557-4d49-40a1-b3a1-4241f36ac6a2",
+      "name": "BuildSearchText"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Ты — ИИ-тьютор.\n\nТема обучения: \"{{ $json.topicLine }}\".\nПонятие, которое нужно объяснить: \"{{ $json.concept }}\".\n\nНиже — выдержки из интернета по этому понятию:\n\"{{ $json.searchText }}\"\n\nЗадача:\n1. На основе этого текста подготовь небольшой, но содержательный пост для Telegram.\n2. Объясни понятие простыми словами, приведи 1–2 примера.\n3. Объём: 700–1000 символов.\n4. Пиши на русском.\n5. В тексте НЕ упоминай, что использовался поиск или Tavily, просто говори по делу.\n",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.8,
+      "position": [
+        1440,
+        280
+      ],
+      "id": "619d1eb7-ddf9-4b09-bfed-cf4ced8621b6",
+      "name": "AI Agent1"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "GigaChat/GigaChat-2-Max",
+          "mode": "list",
+          "cachedResultName": "GigaChat/GigaChat-2-Max"
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        1420,
+        460
+      ],
+      "id": "47e93feb-5159-4173-b132-10438486ff3c",
+      "name": "OpenAI Chat Model1",
+      "credentials": {
+        "openAiApi": {
+          "id": "D5D87iNd89VZ0D2b",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "=-1003309506371",
+        "text": "={{ $json.output }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1800,
+        280
+      ],
+      "id": "c9611be5-4a03-4769-9406-b5cfc99f70fd",
+      "name": "Telegram Post",
+      "webhookId": "3c04422e-b764-4be5-bad2-18b48bf25df9",
+      "credentials": {
+        "telegramApi": {
+          "id": "54M3LvtyZ30CNYMa",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        80,
+        180
+      ],
+      "id": "3b127c0b-af06-4c6f-b522-14c018262999",
+      "name": "Code",
+      "disabled": true
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Stage Router1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Save Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stage Router1": {
+      "main": [
+        [
+          {
+            "node": "switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "switch": {
+      "main": [
+        [
+          {
+            "node": "Ask goal",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "PickNextConcept",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Plan": {
+      "main": [
+        [
+          {
+            "node": "Telegram1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PickNextConcept": {
+      "main": [
+        [
+          {
+            "node": "SwitchPost",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SwitchPost": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge Tavily",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Повтор темы",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Merge Tavily",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Tavily": {
+      "main": [
+        [
+          {
+            "node": "BuildSearchText",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "BuildSearchText": {
+      "main": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent1": {
+      "main": [
+        [
+          {
+            "node": "Telegram Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "a79aea65-dabe-4e53-813e-c48eb42848ca",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "97e3adea8c210c2b8a8fe2a5a7cc5ddaf52130694b92be00081bf1e29c987d97"
+  },
+  "id": "T90D1Gmbir6KZO9Q",
+  "tags": []
+}
